@@ -99,8 +99,18 @@ class PumpPeripheral:
             return
         data = bytes(value)
         _LOGGER.debug("%s <- %s", self.pump.name, data.hex(" "))
-        for reply in self.pump.handle(data):
-            self._notify(reply)
+        try:
+            replies = self.pump.handle(data)
+        except Exception:  # noqa: BLE001 - a bad frame must not fail the GATT write
+            _LOGGER.exception("%s: frame %s not handled", self.pump.name, data.hex(" "))
+            return
+        for reply in replies:
+            try:
+                self._notify(reply)
+            except Exception:  # noqa: BLE001 - nor a notification that cannot go out
+                _LOGGER.exception(
+                    "%s: notification %s not sent", self.pump.name, reply.hex(" ")
+                )
 
     def _notify(self, frame: bytes) -> None:
         if self._server is None:

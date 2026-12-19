@@ -352,3 +352,31 @@ def test_advertisement_falls_back_without_discoverable():
     advertisements = asyncio.run(scenario())
     assert len(advertisements) == 1
     assert not hasattr(advertisements[0], "Discoverable")
+
+
+def test_write_errors_do_not_fail_the_gatt_write(caplog):
+    """A frame the simulator cannot handle is logged, never raised to BlueZ."""
+    from unittest.mock import MagicMock
+
+    from chihiros_sim import ble
+
+    pump = MagicMock()
+    pump.name = "DYDOSE4SIM01"
+    pump.handle.side_effect = ValueError("bad frame")
+    peripheral = ble.PumpPeripheral(pump)
+    characteristic = MagicMock()
+    characteristic.uuid = p.UART_RX_CHAR_UUID
+    peripheral._on_write(characteristic, bytearray(b"\x01\x02"))
+    assert "not handled" in caplog.text
+    # A notification that cannot go out
+    pump.handle.side_effect = None
+    pump.handle.return_value = [b"\x05"]
+    server = MagicMock()
+    server.update_value.side_effect = RuntimeError("gone")
+    peripheral._server = server
+    peripheral._on_write(characteristic, bytearray(b"\x01"))
+    assert "not sent" in caplog.text
+    # Another characteristic is ignored
+    other = MagicMock()
+    other.uuid = p.UART_TX_CHAR_UUID
+    peripheral._on_write(other, bytearray(b"\x01"))
