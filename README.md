@@ -438,6 +438,11 @@ their name; the service is still found once connected). `Failed to register
 advertisement` otherwise means the adapter is down (`bluetoothctl power on`) or
 already advertises for another program.
 
+After the adapter was blocked (`rfkill`) or crashed, the kernel may keep its
+last copy of the advertising data and never send it again: if no scanner sees
+the pump, power-cycle the adapter (`sudo btmgmt -i hci0 power off && sudo
+btmgmt -i hci0 power on`) before starting the simulator.
+
 ```bash
 ./chihiros-devices.py                          # every enabled pump of config/chihiros.json
 ./chihiros-devices.py --only DYNDOS -v         # some of them, logging every frame

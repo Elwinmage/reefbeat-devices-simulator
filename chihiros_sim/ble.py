@@ -131,15 +131,25 @@ def _advertise_name_only(server: Any) -> None:
 
         app = app_holder.app
         await app.set_name(adapter, app.app_name)
-        advertisement = BlueZLEAdvertisement(
-            Type.PERIPHERAL, len(app.advertisements) + 1, app
-        )
-        app.advertisements.append(advertisement)
-        if len(app.app_name) <= MAX_NAME_WITH_SERVICE:
-            advertisement._service_uuids.append(p.UART_SERVICE_UUID)
-        app.bus.export(advertisement.path, advertisement)
         iface = adapter.get_interface("org.bluez.LEAdvertisingManager1")
-        await iface.call_register_advertisement(advertisement.path, {})
+        # Discoverable adds the usual Flags (LE General Discoverable, no
+        # BR/EDR) to the advertising data, as a real pump does; an older
+        # BlueZ that refuses the property gets the plain advertisement.
+        for cls in (_discoverable_class(BlueZLEAdvertisement), BlueZLEAdvertisement):
+            advertisement = cls(Type.PERIPHERAL, len(app.advertisements) + 1, app)
+            if len(app.app_name) <= MAX_NAME_WITH_SERVICE:
+                advertisement._service_uuids.append(p.UART_SERVICE_UUID)
+            app.bus.export(advertisement.path, advertisement)
+            try:
+                await iface.call_register_advertisement(advertisement.path, {})
+            except Exception as err:  # noqa: BLE001 - dbus error, retried plain
+                app.bus.unexport(advertisement.path)
+                if cls is BlueZLEAdvertisement:
+                    raise
+                _LOGGER.debug("Discoverable advertisement refused: %s", err)
+                continue
+            app.advertisements.append(advertisement)
+            return
 
     original_start = server.start
 
@@ -151,3 +161,16 @@ def _advertise_name_only(server: Any) -> None:
         return await original_start(**kwargs)
 
     server.start = start
+
+
+def _discoverable_class(base: Any) -> Any:
+    """A bless advertisement that also asks BlueZ for the discoverable flags."""
+    from dbus_next.constants import PropertyAccess  # type: ignore
+    from dbus_next.service import dbus_property  # type: ignore
+
+    class DiscoverableAdvertisement(base):  # type: ignore[misc, valid-type]
+        @dbus_property(access=PropertyAccess.READ)
+        def Discoverable(self) -> "b":  # type: ignore  # noqa: F821, N802
+            return True
+
+    return DiscoverableAdvertisement

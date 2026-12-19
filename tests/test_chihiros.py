@@ -319,3 +319,36 @@ def test_advertisement_fits_legacy_data(name, with_service):
     advertisement = asyncio.run(scenario())
     assert advertisement._local_name == name
     assert (p.UART_SERVICE_UUID in advertisement._service_uuids) is with_service
+    assert advertisement.Discoverable is True
+
+
+def test_advertisement_falls_back_without_discoverable():
+    """A BlueZ refusing the Discoverable property gets the plain advertisement."""
+    pytest.importorskip("bless")
+    from unittest.mock import AsyncMock, MagicMock
+
+    from chihiros_sim import ble
+
+    async def scenario():
+        adapter = MagicMock()
+        register = AsyncMock(side_effect=[RuntimeError("refused"), None])
+        adapter.get_interface.return_value.call_register_advertisement = register
+        app = MagicMock(app_name="DYDOSE4SIM01", advertisements=[], base_path="/s")
+        app.set_name = AsyncMock()
+        server = MagicMock(app=app)
+        server.setup_task = asyncio.ensure_future(asyncio.sleep(0))
+
+        async def original_start(**_kwargs):
+            await server.app.start_advertising(adapter)
+            return True
+
+        server.start = original_start
+        ble._advertise_name_only(server)
+        await server.start()
+        assert register.await_count == 2
+        app.bus.unexport.assert_called_once()
+        return app.advertisements
+
+    advertisements = asyncio.run(scenario())
+    assert len(advertisements) == 1
+    assert not hasattr(advertisements[0], "Discoverable")
