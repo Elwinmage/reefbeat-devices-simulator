@@ -1,2 +1,4 @@
 colorlog>=6.10.1
 jsonmerge
+# Chihiros dosing pumps (chihiros-devices.py, Linux/BlueZ only)
+bless>=0.2.6; sys_platform == "linux"

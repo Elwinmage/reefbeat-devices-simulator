@@ -1,7 +1,8 @@
 # reefbeat-devices-simulator
 
 Simulate ReefBeat devices like ReefATO+, ReefDose, ReefLed, ReefRun, ReefWave,
-ReefControl (Lite/Pro) and ReefPower (6/8-socket)
+ReefControl (Lite/Pro) and ReefPower (6/8-socket), and Chihiros dosing pumps
+(Bluetooth LE, see [Chihiros Dosing Pumps](#chihiros-dosing-pumps-bluetooth-le))
 
 This repo has two distinct parts:
 
@@ -411,6 +412,56 @@ python -m pytest tests
 The tests build the devices from the fixtures without binding the
 configured IPs; `tests/test_http.py` serves two of them on localhost, and
 `tests/test_rs_cloud.py` the cloud account over HTTPS (it needs `openssl`).
+
+## Chihiros Dosing Pumps (Bluetooth LE)
+
+Third-party devices for [ha-reef-card](https://github.com/Elwinmage/ha-reef-card):
+Chihiros dosing pumps are driven by the
+[chihiros](https://github.com/TheMicDiet/chihiros-led-control) integration over
+Bluetooth LE, not HTTP. `chihiros-devices.py` simulates them as real BLE
+peripherals, so the integration discovers and drives them unchanged.
+
+| Profile (BLE name) | Heads | Notes |
+| ------------------ | ----- | ----- |
+| `DYDOSE` / `DYDOSED` | 1-4 plumbed (the firmware always has 4 channels) | Legacy firmware: 50-byte info snapshot with the channel modes, captured reply layouts |
+| `DYTDOS` / `DYNDOS` | 1-8 | Generic profile (the integration offers 2, 4 or 8) |
+
+Requirements: Linux with BlueZ, `pip install bless`, and **one Bluetooth
+adapter per simulated pump** (an adapter advertises one name). Run the
+simulator on another adapter than the one Home Assistant listens on (a USB
+dongle, or another machine near an ESPHome Bluetooth proxy): an adapter does
+not see its own advertisements.
+
+```bash
+./chihiros-devices.py                          # every enabled pump of config/chihiros.json
+./chihiros-devices.py --only DYNDOS -v         # some of them, logging every frame
+./chihiros-devices.py --state-dir state/       # keep counters and calibration between runs
+./chihiros-devices.py --console DYDOSE4SIM01   # no Bluetooth: type hex frames, "state", "quit"
+```
+
+`config/chihiros.json` lists the pumps: `name` (advertised, must start with
+the profile), `model` (profile), `heads`, `adapter` (`hci0`...), `enabled`,
+`time_speed` (1 = real time; 60 runs a day of dosing in 24 minutes).
+
+What the pump does:
+
+| Frames (app → pump) | Behaviour |
+| ------------------- | --------- |
+| `5A 04 [1]` | Legacy: info snapshot, modes `single` / `auto` / `timer` / `free` / `inactive` per channel. Generic: no answer |
+| `5A 09` (clock) | Sets the pump clock (the frame has no day of month: the date of that weekday nearest to the pump's own) |
+| `A5 04 [4]` / `[5]` | Lifetime / today's counters (`0x5B 0x1E` / `0x22`) |
+| `A5 1B` 5 params | Manual dose. Legacy subtype `0` (calibration check) counts in the lifetime only |
+| `A5 1B` 6 params | Daily settings: weekday mask (Monday = bit 6), daily volume |
+| `A5 15` / `A5 17` | Schedule: single, auto (24 doses), timer (batched frames), free (windows) |
+| `A5 20` | Channel active / interrupt compensation |
+| `A5 16` | Calibration: test run (seconds), then measured volume → new flow |
+| `A5 05` | Reset a channel's programming, or zero its lifetime counter |
+| `A5 14` / `A5 1F` / `A5 3B` | Temporary run, dose delay, channel colour (logged) |
+
+The scheduler runs the programs of the active channels on the pump clock,
+whether a client is connected or not, and starts today's counters over at
+midnight. Tests: `tests/test_chihiros.py` (frames from the integration's
+protocol documentation and captures).
 
 ## Fixture Exporter (Create Fixtures)
 

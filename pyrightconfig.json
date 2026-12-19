@@ -1,7 +1,9 @@
 {
   "include": [
     "reefbeat-devices.py",
-    "function_extension"
+    "function_extension",
+    "chihiros-devices.py",
+    "chihiros_sim"
   ],
   "exclude": [
     "**/__pycache__",

@@ -1,0 +1,28 @@
+{
+  "devices": [
+    {
+      "enabled": true,
+      "name": "DYDOSE4SIM01",
+      "model": "DYDOSE",
+      "heads": 4,
+      "adapter": "hci0",
+      "time_speed": 1
+    },
+    {
+      "enabled": false,
+      "name": "DYNDOS2SIM01",
+      "model": "DYNDOS",
+      "heads": 2,
+      "adapter": "hci1",
+      "time_speed": 1
+    },
+    {
+      "enabled": false,
+      "name": "DYNDOS4SIM01",
+      "model": "DYNDOS",
+      "heads": 4,
+      "adapter": "hci1",
+      "time_speed": 60
+    }
+  ]
+}
