@@ -11,6 +11,7 @@ Requires Linux with BlueZ and the ``bless`` package (pip install bless).
 from __future__ import annotations
 
 import asyncio
+import sys
 import logging
 from typing import Any, Optional
 
@@ -34,7 +35,14 @@ class PumpPeripheral:
 
     async def start(self) -> None:
         # Imported here: the protocol and the tests must not need BlueZ
-        import bless  # type: ignore  # optional, Linux/BlueZ only
+        try:
+            import bless  # type: ignore  # optional, Linux/BlueZ only
+        except ImportError as err:
+            raise SystemExit(
+                "The Chihiros simulator needs 'bless' (BLE peripheral over BlueZ) "
+                f"in the Python running it ({sys.executable}): "
+                f"{sys.executable} -m pip install bless"
+            ) from err
 
         BlessServer = bless.BlessServer  # type: ignore
         GATTAttributePermissions = bless.GATTAttributePermissions  # type: ignore
@@ -61,6 +69,7 @@ class PumpPeripheral:
             bytearray(),
             GATTAttributePermissions.readable,
         )
+        _advertise_name_only(server)
         await server.start()
         self._server = server
         _LOGGER.info(
@@ -100,3 +109,45 @@ class PumpPeripheral:
         characteristic = self._server.get_characteristic(p.UART_TX_CHAR_UUID)
         characteristic.value = bytearray(frame)
         self._server.update_value(p.UART_SERVICE_UUID, p.UART_TX_CHAR_UUID)
+
+
+# Legacy advertising data is 31 bytes: flags (3) + the 128-bit UART service
+# (18) + the name (2 + len) only fits names of 8 characters, and BlueZ refuses
+# the whole advertisement ("Failed to register advertisement") otherwise. The
+# chihiros integration discovers pumps by their local name alone, so the
+# simulator advertises the name and leaves the service to GATT discovery.
+MAX_NAME_WITH_SERVICE = 31 - 3 - 18 - 2
+
+
+def _advertise_name_only(server: Any) -> None:
+    """Make bless (BlueZ backend) advertise the local name without the service UUID."""
+    app_holder = server
+
+    async def start_advertising(adapter: Any) -> None:
+        from bless.backends.bluezdbus.dbus.advertisement import (  # type: ignore
+            BlueZLEAdvertisement,
+            Type,
+        )
+
+        app = app_holder.app
+        await app.set_name(adapter, app.app_name)
+        advertisement = BlueZLEAdvertisement(
+            Type.PERIPHERAL, len(app.advertisements) + 1, app
+        )
+        app.advertisements.append(advertisement)
+        if len(app.app_name) <= MAX_NAME_WITH_SERVICE:
+            advertisement._service_uuids.append(p.UART_SERVICE_UUID)
+        app.bus.export(advertisement.path, advertisement)
+        iface = adapter.get_interface("org.bluez.LEAdvertisingManager1")
+        await iface.call_register_advertisement(advertisement.path, {})
+
+    original_start = server.start
+
+    async def start(**kwargs: Any) -> bool:
+        # The BlueZ application only exists once the server's setup ran
+        await server.setup_task
+        if hasattr(server.app, "start_advertising"):
+            server.app.start_advertising = start_advertising
+        return await original_start(**kwargs)
+
+    server.start = start

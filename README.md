@@ -432,6 +432,12 @@ simulator on another adapter than the one Home Assistant listens on (a USB
 dongle, or another machine near an ESPHome Bluetooth proxy): an adapter does
 not see its own advertisements.
 
+Advertising data is limited to 31 bytes: a name longer than 8 characters is
+advertised alone, without the UART service (the integration finds the pumps by
+their name; the service is still found once connected). `Failed to register
+advertisement` otherwise means the adapter is down (`bluetoothctl power on`) or
+already advertises for another program.
+
 ```bash
 ./chihiros-devices.py                          # every enabled pump of config/chihiros.json
 ./chihiros-devices.py --only DYNDOS -v         # some of them, logging every frame

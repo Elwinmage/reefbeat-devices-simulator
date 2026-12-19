@@ -6,6 +6,7 @@ of TheMicDiet/chihiros-led-control, not from the encoder under test.
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import importlib.util
 import json
@@ -285,3 +286,36 @@ def test_console_entry_point(monkeypatch, capsys, tmp_path) -> None:
     out = capsys.readouterr().out
     assert "-> 5b 01 0a 00 01 22 00 14" in out
     assert (tmp_path / "DYDOSE4SIM01.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("name", "with_service"), [("DYDOSE4SIM01", False), ("DYDOSE41", True)]
+)
+def test_advertisement_fits_legacy_data(name, with_service):
+    """A long name is advertised alone: name + 128-bit service exceed 31 bytes."""
+    pytest.importorskip("bless")
+    from unittest.mock import AsyncMock, MagicMock
+
+    from chihiros_sim import ble
+    from chihiros_sim import protocol as p
+
+    async def scenario():
+        adapter = MagicMock()
+        adapter.get_interface.return_value.call_register_advertisement = AsyncMock()
+        app = MagicMock(app_name=name, advertisements=[], base_path="/org/bluez/sim")
+        app.set_name = AsyncMock()
+        server = MagicMock(app=app)
+        server.setup_task = asyncio.ensure_future(asyncio.sleep(0))
+
+        async def original_start(**_kwargs):
+            await server.app.start_advertising(adapter)
+            return True
+
+        server.start = original_start
+        ble._advertise_name_only(server)
+        assert await server.start()
+        return app.advertisements[0]
+
+    advertisement = asyncio.run(scenario())
+    assert advertisement._local_name == name
+    assert (p.UART_SERVICE_UUID in advertisement._service_uuids) is with_service
