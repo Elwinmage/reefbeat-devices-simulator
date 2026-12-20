@@ -380,3 +380,56 @@ def test_write_errors_do_not_fail_the_gatt_write(caplog):
     other = MagicMock()
     other.uuid = p.UART_TX_CHAR_UUID
     peripheral._on_write(other, bytearray(b"\x01"))
+
+
+def test_pairing_agent_is_registered():
+    """The adapter becomes pairable and a Just Works agent answers pairing."""
+    pytest.importorskip("bless")
+    from unittest.mock import AsyncMock, MagicMock
+
+    from chihiros_sim import ble
+
+    adapter = MagicMock()
+    adapter.get_interface.return_value.set_pairable = AsyncMock()
+    bus = MagicMock()
+    bus.introspect = AsyncMock()
+    manager = bus.get_proxy_object.return_value.get_interface.return_value
+    manager.call_register_agent = AsyncMock()
+    manager.call_request_default_agent = AsyncMock()
+    asyncio.run(ble._accept_pairing(bus, adapter))
+    adapter.get_interface.return_value.set_pairable.assert_awaited_once_with(True)
+    manager.call_register_agent.assert_awaited_once_with(
+        ble.AGENT_PATH, "NoInputNoOutput"
+    )
+    manager.call_request_default_agent.assert_awaited_once_with(ble.AGENT_PATH)
+    agent = bus.export.call_args.args[1]
+
+    def call(name, *args):
+        # dbus_next keeps the real handler behind its decorator
+        return getattr(type(agent), name).__dict__["__DBUS_METHOD"].fn(agent, *args)
+
+    # Every request is accepted without a PIN
+    assert call("RequestPinCode", "/d") == "0000"
+    assert call("RequestPasskey", "/d") == 0
+    assert call("RequestConfirmation", "/d", 1) is None
+    assert call("RequestAuthorization", "/d") is None
+    assert call("AuthorizeService", "/d", "u") is None
+    assert call("DisplayPinCode", "/d", "1") is None
+    assert call("DisplayPasskey", "/d", 1, 0) is None
+    assert call("Release") is None
+    assert call("Cancel") is None
+
+
+def test_pairing_agent_failure_is_only_logged(caplog):
+    """Without rights to register an agent the simulator still advertises."""
+    pytest.importorskip("bless")
+    from unittest.mock import AsyncMock, MagicMock
+
+    from chihiros_sim import ble
+
+    adapter = MagicMock()
+    adapter.get_interface.return_value.set_pairable = AsyncMock(
+        side_effect=RuntimeError("not allowed")
+    )
+    asyncio.run(ble._accept_pairing(MagicMock(), adapter))
+    assert "Pairing agent not registered" in caplog.text

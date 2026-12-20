@@ -141,6 +141,7 @@ def _advertise_name_only(server: Any) -> None:
 
         app = app_holder.app
         await app.set_name(adapter, app.app_name)
+        await _accept_pairing(app.bus, adapter)
         iface = adapter.get_interface("org.bluez.LEAdvertisingManager1")
         # Discoverable adds the usual Flags (LE General Discoverable, no
         # BR/EDR) to the advertising data, as a real pump does; an older
@@ -184,3 +185,82 @@ def _discoverable_class(base: Any) -> Any:
             return True
 
     return DiscoverableAdvertisement
+
+
+# A BlueZ older than 5.70 has no "[GATT] Client = false": once a central
+# connects, bluetoothd also reads the central's own GATT database, and an
+# attribute there that needs encryption makes it ask for pairing (Security
+# Request). With no agent the Just Works confirmation is refused ("Numeric
+# comparison failed"), the link drops and the central retries forever. The
+# simulator therefore makes the adapter pairable and answers the pairing
+# itself, as a NoInputNoOutput device (Just Works, no PIN).
+AGENT_PATH = "/chihiros_sim/agent"
+AGENT_CAPABILITY = "NoInputNoOutput"
+
+
+async def _accept_pairing(bus: Any, adapter: Any) -> None:
+    """Register an agent accepting Just Works pairing; best effort."""
+    try:
+        await adapter.get_interface("org.bluez.Adapter1").set_pairable(True)
+        bus.export(AGENT_PATH, _agent_class()())
+        introspection = await bus.introspect("org.bluez", "/org/bluez")
+        manager = bus.get_proxy_object(
+            "org.bluez", "/org/bluez", introspection
+        ).get_interface("org.bluez.AgentManager1")
+        await manager.call_register_agent(AGENT_PATH, AGENT_CAPABILITY)
+        await manager.call_request_default_agent(AGENT_PATH)
+    except Exception as err:  # noqa: BLE001 - not root, agent already there...
+        _LOGGER.warning(
+            "Pairing agent not registered (%s): a central asking to pair will "
+            "be refused and keep reconnecting",
+            err,
+        )
+        return
+    _LOGGER.info("Pairing agent registered (%s, Just Works)", AGENT_CAPABILITY)
+
+
+def _agent_class() -> Any:
+    """A BlueZ Agent1 that accepts every pairing without a PIN."""
+    from dbus_next.service import ServiceInterface, method  # type: ignore
+
+    class AutoAcceptAgent(ServiceInterface):  # type: ignore[misc, valid-type]
+        def __init__(self) -> None:
+            super().__init__("org.bluez.Agent1")
+
+        @method()
+        def Release(self):  # noqa: N802
+            _LOGGER.debug("Pairing agent released")
+
+        @method()
+        def RequestPinCode(self, device: "o") -> "s":  # type: ignore  # noqa: F821, N802
+            return "0000"
+
+        @method()
+        def DisplayPinCode(self, device: "o", pincode: "s"):  # type: ignore  # noqa: F821, N802
+            return None
+
+        @method()
+        def RequestPasskey(self, device: "o") -> "u":  # type: ignore  # noqa: F821, N802
+            return 0
+
+        @method()
+        def DisplayPasskey(self, device: "o", passkey: "u", entered: "q"):  # type: ignore  # noqa: F821, N802
+            return None
+
+        @method()
+        def RequestConfirmation(self, device: "o", passkey: "u"):  # type: ignore  # noqa: F821, N802
+            _LOGGER.info("Pairing accepted for %s", device)
+
+        @method()
+        def RequestAuthorization(self, device: "o"):  # type: ignore  # noqa: F821, N802
+            _LOGGER.info("Pairing accepted for %s", device)
+
+        @method()
+        def AuthorizeService(self, device: "o", uuid: "s"):  # type: ignore  # noqa: F821, N802
+            return None
+
+        @method()
+        def Cancel(self):  # noqa: N802
+            _LOGGER.debug("Pairing cancelled")
+
+    return AutoAcceptAgent

@@ -443,6 +443,16 @@ last copy of the advertising data and never send it again: if no scanner sees
 the pump, power-cycle the adapter (`sudo btmgmt -i hci0 power off && sudo
 btmgmt -i hci0 power on`) before starting the simulator.
 
+A real pump never asks for pairing, but BlueZ before 5.70 (no
+`[GATT] Client = false` in `/etc/bluetooth/main.conf`) reads the central's own
+GATT database once connected, and asks to pair when an attribute there needs
+encryption. The simulator therefore makes the adapter pairable and registers a
+Just Works agent (`Pairing agent registered` in its log): the central pairs
+once and stays connected. Without that agent (run without the rights to
+register it), pairing fails, the link drops and Home Assistant reconnects in a
+loop with `GATT Protocol Error: Unlikely Error`. A desktop on the Home
+Assistant host may show a pairing prompt once: accept it.
+
 ```bash
 ./chihiros-devices.py                          # every enabled pump of config/chihiros.json
 ./chihiros-devices.py --only DYNDOS -v         # some of them, logging every frame
