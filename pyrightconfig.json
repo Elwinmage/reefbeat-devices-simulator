@@ -3,7 +3,9 @@
     "reefbeat-devices.py",
     "function_extension",
     "chihiros-devices.py",
-    "chihiros_sim"
+    "chihiros_sim",
+    "seneye-devices.py",
+    "seneye_sim"
   ],
   "exclude": [
     "**/__pycache__",

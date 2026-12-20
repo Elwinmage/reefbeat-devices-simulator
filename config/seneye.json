@@ -1,0 +1,33 @@
+{
+  "ip": "192.168.0.252",
+  "port": 443,
+  "tls": true,
+  "username": "sim@example.com",
+  "password": "seneye",
+  "v2": true,
+  "time_speed": 1,
+  "tanks": [
+    {
+      "enabled": true,
+      "id": "100001",
+      "description": "Reef (sim)",
+      "type": "3",
+      "seed": 1
+    },
+    {
+      "enabled": true,
+      "id": "100002",
+      "description": "Freshwater (sim)",
+      "type": "1",
+      "seed": 2,
+      "profile": { "tan": 0.15 }
+    },
+    {
+      "enabled": false,
+      "id": "100003",
+      "description": "Pond (sim)",
+      "type": "2",
+      "seed": 3
+    }
+  ]
+}

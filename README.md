@@ -1,8 +1,9 @@
 # reefbeat-devices-simulator
 
 Simulate ReefBeat devices like ReefATO+, ReefDose, ReefLed, ReefRun, ReefWave,
-ReefControl (Lite/Pro) and ReefPower (6/8-socket), and Chihiros dosing pumps
+ReefControl (Lite/Pro) and ReefPower (6/8-socket), Chihiros dosing pumps
 (Bluetooth LE, see [Chihiros Dosing Pumps](#chihiros-dosing-pumps-bluetooth-le))
+and Seneye monitors (cloud, see [Seneye Monitors](#seneye-monitors-cloud))
 
 This repo has two distinct parts:
 
@@ -483,6 +484,121 @@ The scheduler runs the programs of the active channels on the pump clock,
 whether a client is connected or not, and starts today's counters over at
 midnight. Tests: `tests/test_chihiros.py` (frames from the integration's
 protocol documentation and captures).
+
+## Seneye Monitors (cloud)
+
+Third-party devices for [ha-reef-card](https://github.com/Elwinmage/ha-reef-card):
+Seneye Home, Pond and Reef monitors reach Home Assistant through the
+[seneye](https://github.com/krisrice1990-alt/seneye) integration, which reads
+the Seneye cloud (`https://api.seneye.com`). `seneye-devices.py` serves a
+Seneye account over HTTPS with simulated tanks, so the integration runs
+unchanged against it.
+
+| Request | Answer |
+| ------- | ------ |
+| `GET /v2/sud?IncludeState=1` (basic auth) | The device list (what the Seneye V2 app uses, tried first) |
+| `GET /v1/devices` (basic auth, or `?user=&pwd=`) | The same list (the documented API) |
+
+Wrong credentials answer 401 when `username` / `password` are set in the
+config; left out, any login is accepted. `"v2": false` makes `/v2/sud` answer
+404, to watch the integration fall back to `/v1/devices`.
+
+### Pointing Home Assistant at the simulator
+
+The integration has the address of the cloud built in. Leave it unchanged and
+make Home Assistant reach the simulator under that name:
+
+1. **Name**: `api.seneye.com` must resolve to the simulator's address
+   (`192.168.0.252` in `config/seneye.json`) on the Home Assistant host only:
+   `extra_hosts: ["api.seneye.com:192.168.0.252"]` in docker compose
+   (`--add-host` with `docker run`), or a DNS rewrite for that client in
+   AdGuard / Pi-hole.
+2. **Certificate**: the first run makes a small certificate authority and a
+   certificate for `api.seneye.com` under `config/tls/` (`seneye-ca.pem`,
+   git-ignored). Home Assistant verifies the cloud's certificate against the
+   `certifi` bundle, so add the CA to it, inside the container:
+
+   ```bash
+   ./seneye-devices.py --print-ca > seneye-ca.pem
+   docker cp seneye-ca.pem homeassistant:/tmp/
+   docker exec homeassistant sh -c \
+     'cat /tmp/seneye-ca.pem >> "$(python3 -c "import certifi; print(certifi.where())")"'
+   docker restart homeassistant
+   ```
+
+   An image update replaces the bundle: do it again after one. Remove the
+   name override when you are done, or the real account stops working.
+3. Add the *Seneye* integration with the `username` / `password` of
+   `config/seneye.json`: every enabled tank becomes a device.
+
+```bash
+sudo ./seneye-devices.py --add-ip               # port 443 on 192.168.0.252
+./seneye-devices.py --no-tls --ip 127.0.0.1 --port 8080   # plain HTTP, for curl
+./seneye-devices.py --dump                      # one device list, no server
+```
+
+### Configuration (`config/seneye.json`)
+
+`ip`, `port` (443: the integration does not take another), `tls`,
+`username` / `password`, `v2`, `time_speed` (1 = real time; 60 runs a day in
+24 minutes, one experiment every 30 seconds) and `tanks`, each with:
+
+| Key | Meaning |
+| --- | ------- |
+| `id`, `description` | Device id and name in the account |
+| `type` | `1` Seneye Home, `2` Pond, `3` Reef |
+| `enabled`, `seed`, `time_speed` | Served or not, noise seed, per-tank speed |
+| `profile` | Overrides of the water: `temp_mean`, `temp_swing`, `ph_mean`, `ph_swing`, `tan` (total ammonia, mg/L), `tan_decay` (share per hour), `salinity` (ppt), `light_on`, `light_off`, `par_max`, `kelvin_day` |
+| `ranges` | `{"<reading>": [low, high]}`: outside, the reading is sent with `status` 1 and an `advises` line |
+
+### What a monitor does
+
+A monitor records one experiment every 30 minutes of simulated time; between
+two, the cloud keeps answering the last one, as the real one does (the
+integration polls every few minutes for nothing new).
+
+| Reading | Model | Behaviour |
+| ------- | ----- | --------- |
+| `temperature` | all | Sine over the day, warmest mid-afternoon |
+| `ph` | all | Raised by the light (photosynthesis), with a lag of a few hours |
+| `nh3` | all | Free share of the total ammonia at that pH and temperature (Emerson, salt raising the pKa) |
+| `nh4` | Reef | The rest of the total ammonia |
+| `o2` | Reef | Saturation at that temperature and salinity |
+| `light` | Home, Reef | Photoperiod with one-hour ramps (%) |
+| `par`, `lux`, `kelvin` | Reef | PAR follows the light, lux ≈ 35 × PAR, Kelvin `kelvin_day` lit, 0 in the dark |
+
+Every reading carries `curr`, `avg` (last 24 h), `trend` (-1 / 0 / 1 over the
+last 1 h 30), `status` (0, or 1 out of its `ranges`), `critical_in` (hours
+before leaving its range at the current pace, -1 when not heading out) and
+`advises`, as strings like the real API. The device `status` reports
+`disconnected`, `out_of_water`, `wrong_slide`, `slide_serial`,
+`slide_expires` and `last_experiment` (real epoch seconds: the integration
+compares them with its own clock), plus `maintenance` (`is_active`, `ends`).
+
+- **Disconnected**: no experiment reaches the cloud, `last_experiment` ages
+  (the integration flags the readings as stale after two hours).
+- **Out of water**: the flag is raised and the readings stay frozen.
+- **Expired or wrong slide**: pH and NH3 stop moving; temperature and light go
+  on.
+
+### Seneye simulator controls
+
+On the same server, without authentication:
+
+| Request | Effect |
+| ------- | ------ |
+| `GET /sim/tanks` | State of every tank (flags, slide days left, time of day, total ammonia, offsets) |
+| `GET\|PUT /sim/tank/<id>` | `disconnected`, `out_of_water`, `wrong_slide` (booleans); `slide_days` (fit a new slide expiring in that many days, negative: expired; optional `slide_serial`); `ammonia` (add total ammonia, mg/L, consumed back over time); `temperature_offset`, `ph_offset`; `maintenance` (minutes, `null` to end it); `minute` (pin the time of day, `null` to let it run); `record: true` (an experiment now) |
+| `GET\|PUT /sim/clock` | `{"minute": 0-1439 \| null}` for every tank |
+
+```bash
+curl -k -X PUT https://192.168.0.252/sim/tank/100001 \
+     -d '{"ammonia": 0.8, "record": true}'
+```
+
+Tests: `tests/test_seneye.py`. With `SENEYE_INTEGRATION=<checkout of
+krisrice1990-alt/seneye>`, the answers are also parsed by the integration's
+own `api.py`.
 
 ## Fixture Exporter (Create Fixtures)
 
