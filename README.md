@@ -532,14 +532,18 @@ make Home Assistant reach the simulator under that name:
    `config/seneye.json`: every enabled tank becomes a device.
 
 ```bash
-sudo ./seneye-devices.py --add-ip               # port 443 on 192.168.0.252
+sudo ./seneye-devices.py --add-ip               # port 443 on 192.168.0.252 (added to eth0)
+sudo ./seneye-devices.py --add-ip --interface wlan0   # Pi on Wi-Fi
+sudo ./seneye-devices.py --ip 0.0.0.0           # every address the machine has
 ./seneye-devices.py --no-tls --ip 127.0.0.1 --port 8080   # plain HTTP, for curl
 ./seneye-devices.py --dump                      # one device list, no server
 ```
 
 ### Configuration (`config/seneye.json`)
 
-`ip`, `port` (443: the integration does not take another), `tls`,
+`ip` (an address of the machine: add it with `--add-ip`, or give `0.0.0.0`),
+`interface` (where `--add-ip` adds it: `eth0`, `wlan0`...), `port` (443: the
+integration does not take another), `tls`,
 `username` / `password`, `v2`, `time_speed` (1 = real time; 60 runs a day in
 24 minutes, one experiment every 30 seconds) and `tanks`, each with:
 

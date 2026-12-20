@@ -1,5 +1,6 @@
 {
   "ip": "192.168.0.252",
+  "interface": "eth0",
   "port": 443,
   "tls": true,
   "username": "sim@example.com",

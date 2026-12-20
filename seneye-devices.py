@@ -12,9 +12,11 @@ See the "Seneye monitors" section of the README.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import logging
 import pathlib
+import shutil
 import subprocess
 import sys
 from typing import Any, Dict, List
@@ -52,14 +54,32 @@ def make_tanks(config: Dict[str, Any]) -> List[Tank]:
     ]
 
 
-def add_ip(ip: str) -> None:
-    """Add the address to eth0 when it is not there yet (as reefbeat-devices.py)."""
+def add_ip(ip: str, interface: str) -> bool:
+    """Add the address to the interface when no interface has it yet.
+
+    Returns False when it could not be added (not root, unknown interface).
+    """
+    if shutil.which("ip") is None:
+        _LOGGER.error("The ip command (iproute2) is needed to add %s", ip)
+        return False
     shown = subprocess.run(
         ["ip", "addr", "show"], capture_output=True, text=True, check=False
     ).stdout
     if f"inet {ip}/" in shown:
-        return
-    subprocess.run(["ip", "addr", "add", f"{ip}/24", "dev", "eth0"], check=False)
+        return True
+    done = subprocess.run(
+        ["ip", "addr", "add", f"{ip}/24", "dev", interface],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if done.returncode != 0:
+        _LOGGER.error(
+            "Cannot add %s to %s: %s", ip, interface, done.stderr.strip() or "failed"
+        )
+        return False
+    _LOGGER.info("Added %s to %s", ip, interface)
+    return True
 
 
 def main(argv: List[str] | None = None) -> int:
@@ -76,7 +96,15 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument(
         "--dump", action="store_true", help="print one device list and exit"
     )
-    parser.add_argument("--add-ip", action="store_true", help="add the IP to eth0")
+    parser.add_argument(
+        "--add-ip",
+        action="store_true",
+        help="add the IP to the interface first (root needed)",
+    )
+    parser.add_argument(
+        "--interface",
+        help="interface --add-ip adds the IP to (default: the config's, else eth0)",
+    )
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -107,13 +135,36 @@ def main(argv: List[str] | None = None) -> int:
 
     ip = args.ip or config.get("ip", "0.0.0.0")
     port = args.port or int(config.get("port", 443 if tls else 80))
-    if args.add_ip:
-        add_ip(ip)
+    interface = args.interface or config.get("interface", "eth0")
+    if args.add_ip and not add_ip(ip, interface):
+        return 1
     certs = None
     if tls:
         _, cert, key = ensure_certificates(TLS_DIR)
         certs = (cert, key)
-    server = make_server(cloud, ip, port, certs)
+    try:
+        server = make_server(cloud, ip, port, certs)
+    except OSError as err:
+        if err.errno == errno.EADDRNOTAVAIL:
+            _LOGGER.error(
+                "%s is not an address of this machine. Either add it "
+                "(sudo %s --add-ip [--interface wlan0]), or serve on an "
+                "address the machine has (--ip <its address>, or 0.0.0.0) "
+                "and point api.seneye.com at that one.",
+                ip,
+                sys.argv[0],
+            )
+        elif err.errno == errno.EACCES:
+            _LOGGER.error(
+                "Port %s needs root (sudo), or allow it once with: sudo setcap "
+                "'cap_net_bind_service=+ep' $(readlink -f $(which python3))",
+                port,
+            )
+        elif err.errno == errno.EADDRINUSE:
+            _LOGGER.error("%s:%s is already in use", ip, port)
+        else:
+            raise
+        return 1
     _LOGGER.info(
         "Seneye cloud on %s://%s:%s, %d tank(s): %s",
         "https" if tls else "http",
