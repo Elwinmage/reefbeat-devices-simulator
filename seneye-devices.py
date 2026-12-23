@@ -23,6 +23,7 @@ from typing import Any, Dict, List
 
 from seneye_sim.server import SeneyeCloud, ensure_certificates, make_server
 from seneye_sim.tank import Tank
+from seneye_sim.website import SeneyeWebsite
 
 ROOT = pathlib.Path(__file__).resolve().parent
 DEFAULT_CONFIG = ROOT / "config" / "seneye.json"
@@ -129,6 +130,10 @@ def main(argv: List[str] | None = None) -> int:
         password=config.get("password"),
         v2=bool(config.get("v2", True)),
     )
+    if config.get("website", True):
+        cloud.website = SeneyeWebsite(
+            cloud, session_minutes=float(config.get("web_session_minutes", 120))
+        )
     if args.dump:
         print(json.dumps(cloud.devices(), indent=2))
         return 0
@@ -173,6 +178,13 @@ def main(argv: List[str] | None = None) -> int:
         len(tanks),
         ", ".join(f"{t.description} ({t.device_id})" for t in tanks),
     )
+    if cloud.website is not None:
+        _LOGGER.info(
+            "seneye.me website (light spectrum) on the same address: %s://%s:%s/login",
+            "https" if tls else "http",
+            ip,
+            port,
+        )
     try:
         server.serve_forever()
     except KeyboardInterrupt:

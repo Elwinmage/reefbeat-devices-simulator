@@ -5,7 +5,8 @@
     "chihiros-devices.py",
     "chihiros_sim",
     "seneye-devices.py",
-    "seneye_sim"
+    "seneye_sim",
+    "seneye-patch-integration.py"
   ],
   "exclude": [
     "**/__pycache__",

@@ -503,19 +503,46 @@ Wrong credentials answer 401 when `username` / `password` are set in the
 config; left out, any login is accepted. `"v2": false` makes `/v2/sud` answer
 404, to watch the integration fall back to `/v1/devices`.
 
+The same server also plays the **seneye.me website** the integration (v0.5.9
+and later) reads the light spectrum from: see
+[Light spectrum (seneye.me)](#light-spectrum-seneyeme).
+
 ### Pointing Home Assistant at the simulator
 
-The integration has the address of the cloud built in. Leave it unchanged and
-make Home Assistant reach the simulator under that name:
+The integration has the addresses of the cloud built in. Two ways:
+
+- **Patch the integration** (quickest, plain HTTP on any port): copy
+  `seneye-patch-integration.py` next to Home Assistant and run it on the
+  installed integration with the simulator's address. It sets `API_BASE`
+  (readings) and `WEB_BASE` (spectrum), and lets that one address through the
+  website client's host check. It keeps the originals (`*.sim-orig`) and
+  `--revert` puts them back. Run it again after each update of the
+  integration, which overwrites the patched files.
+
+  ```bash
+  ./seneye-devices.py --no-tls --ip 0.0.0.0 --port 8443        # on the simulator's machine
+  docker cp seneye-patch-integration.py homeassistant:/tmp/
+  docker exec homeassistant python3 /tmp/seneye-patch-integration.py \
+      /config/custom_components/seneye http://192.168.0.97:8443
+  docker restart homeassistant
+  ```
+
+  The simulator must answer at exactly that address: `"tls": false` (or
+  `--no-tls`) for `http://`.
+
+- **Leave it unchanged** and make Home Assistant reach the simulator under
+  Seneye's names, as follows.
 
 1. **Name**: `api.seneye.com` must resolve to the simulator's address
    (`192.168.0.252` in `config/seneye.json`) on the Home Assistant host only:
    `extra_hosts: ["api.seneye.com:192.168.0.252"]` in docker compose
    (`--add-host` with `docker run`), or a DNS rewrite for that client in
-   AdGuard / Pi-hole.
+   AdGuard / Pi-hole. For the spectrum, do the same for `www.seneye.me`,
+   `accounts.seneye.com` and `www.seneye.com`.
 2. **Certificate**: the first run makes a small certificate authority and a
-   certificate for `api.seneye.com` under `config/tls/` (`seneye-ca.pem`,
-   git-ignored). Home Assistant verifies the cloud's certificate against the
+   certificate for `api.seneye.com` and the website names under `config/tls/`
+   (`seneye-ca.pem`, git-ignored). A certificate made by an older version,
+   without the website names, is made again with the same authority. Home Assistant verifies the cloud's certificate against the
    `certifi` bundle, so add the CA to it, inside the container:
 
    ```bash
@@ -542,17 +569,19 @@ sudo ./seneye-devices.py --ip 0.0.0.0           # every address the machine has
 ### Configuration (`config/seneye.json`)
 
 `ip` (an address of the machine: add it with `--add-ip`, or give `0.0.0.0`),
-`interface` (where `--add-ip` adds it: `eth0`, `wlan0`...), `port` (443: the
-integration does not take another), `tls`,
+`interface` (where `--add-ip` adds it: `eth0`, `wlan0`...), `port` (443 for
+the unpatched integration, any with the patch), `tls`,
 `username` / `password`, `v2`, `time_speed` (1 = real time; 60 runs a day in
-24 minutes, one experiment every 30 seconds) and `tanks`, each with:
+24 minutes, one experiment every 30 seconds), `website` (serve seneye.me,
+default true), `web_session_minutes` (how long a website login lasts, default
+120) and `tanks`, each with:
 
 | Key | Meaning |
 | --- | ------- |
 | `id`, `description` | Device id and name in the account |
 | `type` | `1` Seneye Home, `2` Pond, `3` Reef |
 | `enabled`, `seed`, `time_speed` | Served or not, noise seed, per-tank speed |
-| `profile` | Overrides of the water: `temp_mean`, `temp_swing`, `ph_mean`, `ph_swing`, `tan` (total ammonia, mg/L), `tan_decay` (share per hour), `salinity` (ppt), `light_on`, `light_off`, `par_max`, `kelvin_day` |
+| `profile` | Overrides of the water: `temp_mean`, `temp_swing`, `ph_mean`, `ph_swing`, `tan` (total ammonia, mg/L), `tan_decay` (share per hour), `salinity` (ppt), `light_on`, `light_off`, `par_max`, `kelvin_day`; of the spectrum: `rgb_dawn`, `rgb_day` (`[r, g, b]` percentages) |
 | `ranges` | `{"<reading>": [low, high]}`: outside, the reading is sent with `status` 1 and an `advises` line |
 
 ### What a monitor does
@@ -585,6 +614,38 @@ compares them with its own clock), plus `maintenance` (`is_active`, `ends`).
 - **Expired or wrong slide**: pH and NH3 stop moving; temperature and light go
   on.
 
+### Light spectrum (seneye.me)
+
+The official API sends no colour. The integration logs in to the seneye.me
+dashboard like a browser and reads each tank's PAR, LUX and Kelvin widgets;
+the simulator answers that website on the same address as the API:
+
+| Step | Request | Answer |
+| ---- | ------- | ------ |
+| Login | `GET /login` | 302 to the single sign-on, then to the login form (`/accounts/...`) |
+| | `POST` of the form | The `SAMLResponse` form; 403 and the form again on a wrong password |
+| | `POST /login/saml/acs` | 302 to the dashboard `/<account>.<session>/` |
+| Shell | `GET /<account>.<session>/` | One link per tank: `#p=<device id>`, text = its name (how the integration matches boards to tanks) |
+| Board | `GET .../dashboard/board/init?p=<id>` | Widgets: PAR, LUX, Kelvin on a Reef; LUX, Kelvin on a Home or Pond |
+| Widget | `GET .../dashboard/widget/rest?id=<widget>&a=load&p[period]=t` | Today's points, every 30 minutes: `{x, y, r, g, b}` (PAR, LUX), `{x, y, c}` (Kelvin) |
+
+- `r`, `g`, `b` blend from the dawn colours to the day colours as the light
+  ramps up (a blue-heavy reef light, warm white for Home and Pond), as
+  percentages of the strongest channel; all 0 in the dark. `y` is the PAR, the
+  lux (≈ 35 × PAR) or `kelvin_day`; `c` is that temperature's colour.
+- The session rides in the account path, not in a cookie: Home Assistant's
+  HTTP sessions drop cookies set by an IP address. It ends after
+  `web_session_minutes`; the dashboard then redirects to the login form and
+  the integration logs in again once.
+- A disconnected tank sends no points: its spectrum goes unavailable.
+- At night every bar is 0: pin the clock (`PUT /sim/clock {"minute": 780}`)
+  to look at the card in daylight.
+
+In the integration, the spectrum is the *Light spectrum* option (on by
+default). Unpatched and not resolving the website names to the simulator, it
+logs in to the real seneye.me with the simulator's account, is refused, and
+asks to re-authenticate every few minutes: patch it, or turn the option off.
+
 ### Seneye simulator controls
 
 On the same server, without authentication:
@@ -594,6 +655,7 @@ On the same server, without authentication:
 | `GET /sim/tanks` | State of every tank (flags, slide days left, time of day, total ammonia, offsets) |
 | `GET\|PUT /sim/tank/<id>` | `disconnected`, `out_of_water`, `wrong_slide` (booleans); `slide_days` (fit a new slide expiring in that many days, negative: expired; optional `slide_serial`); `ammonia` (add total ammonia, mg/L, consumed back over time); `temperature_offset`, `ph_offset`; `maintenance` (minutes, `null` to end it); `minute` (pin the time of day, `null` to let it run); `record: true` (an experiment now) |
 | `GET\|PUT /sim/clock` | `{"minute": 0-1439 \| null}` for every tank |
+| `GET\|PUT /sim/website` | Website state (logins, open sessions); `{"expire_sessions": true}` ends every login, `{"available": false}` takes the site down (503) |
 
 ```bash
 curl -k -X PUT https://192.168.0.252/sim/tank/100001 \
@@ -602,7 +664,8 @@ curl -k -X PUT https://192.168.0.252/sim/tank/100001 \
 
 Tests: `tests/test_seneye.py`. With `SENEYE_INTEGRATION=<checkout of
 krisrice1990-alt/seneye>`, the answers are also parsed by the integration's
-own `api.py`.
+own `api.py`, and a patched copy of its `web.py` logs in to the simulated
+website and reads every tank's spectrum.
 
 ## Fixture Exporter (Create Fixtures)
 
